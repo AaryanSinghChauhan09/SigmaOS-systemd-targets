@@ -1,164 +1,167 @@
-//! SigmaOS-systemd-targets — CLI over the persistent targets store.
+//! SigmaOS-systemd-targets — target unit CLI.
 //!
 //! Commands:
-//!   targets add <id> <name> [kind] [detail]
-//!   targets list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
+//!   default               systemctl get-default
+//!   list                  live target units
+//!   files                 .target unit files found
+//!   show <target>         parsed deps + install info
+//!   pulls <target>        units pulled in (static + .wants/.requires)
+//!   deps <target>         all dep kinds
+//!   isolate <target>      check AllowIsolate
+//!   parse <file>          parse a unit file
 //!
-//! Store location: `--store PATH`, `$SIGMAOS_SYSTEMD_TARGETS_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/systemd-targets.db`.
+//! Env: SIGMAOS_SYSTEMCTL, SIGMAOS_UNIT_DIRS.
 
-use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
 
-use systemd_targets::{Event, SystemdTargets, Targets};
+use systemd_targets::{
+    all_targets, get_default, list_targets_live, load_target, parse_target_unit, resolve_pulls,
+    symlink_deps, DepKind,
+};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("sigmaos-systemd-targets: {msg}");
-    ExitCode::FAILURE
+    ExitCode::from(1)
 }
 
-fn usage() -> ! {
+fn usage() -> ExitCode {
     eprintln!(
-        "usage: sigmaos-systemd-targets [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 targets add <id> <name> [kind] [detail]\n\
-         \x20 targets list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
+        "usage: sigmaos-systemd-targets <default|list|files|show|pulls|deps|isolate|parse> ..."
     );
-    std::process::exit(2);
+    ExitCode::from(2)
 }
 
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_SYSTEMD_TARGETS_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/systemd-targets.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/systemd-targets.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("systemd-targets.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
+fn kind_name(k: DepKind) -> &'static str {
+    match k {
+        DepKind::Wants => "wants",
+        DepKind::Requires => "requires",
+        DepKind::BindsTo => "bindsto",
+        DepKind::PartOf => "partof",
+        DepKind::Conflicts => "conflicts",
+        DepKind::After => "after",
+        DepKind::Before => "before",
     }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
-    }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
+    let Some(cmd) = args.first() else {
+        return usage();
     };
-    let mut store = match SystemdTargets::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "targets" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_targets(Targets {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
-                }
+    match cmd.as_str() {
+        "default" => match get_default() {
+            Ok(d) => {
+                println!("{d}");
+                ExitCode::SUCCESS
             }
-            Some("list") => {
-                for it in store.targetss() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
-                }
-            }
-            _ => usage(),
+            Err(e) => fail(e),
         },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+        "list" => match list_targets_live() {
+            Ok(v) => {
+                for (u, s, d) in v {
+                    println!("{u}\t{s}\t{d}");
                 }
+                ExitCode::SUCCESS
             }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
-            }
-            _ => usage(),
+            Err(e) => fail(e),
         },
-        "stats" => {
-            println!("targetss: {}", store.targets_count());
-            println!("events: {}", store.event_count());
+        "files" => {
+            for (n, t) in all_targets() {
+                println!(
+                    "{n}\t{}\tpulls={} isolate={}",
+                    t.description,
+                    t.pulls_in().len(),
+                    t.isolatable()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        "show" => {
+            let Some(n) = args.get(1) else { return usage() };
+            match load_target(n) {
+                Ok(t) => {
+                    println!("name: {}", t.name);
+                    println!("description: {}", t.description);
+                    println!("allow_isolate: {}", t.isolatable());
+                    println!("default_dependencies: {}", t.default_dependencies);
+                    println!("wanted_by: {:?}", t.wanted_by);
+                    println!("required_by: {:?}", t.required_by);
+                    println!("upheld_by: {:?}", t.upheld_by);
+                    for d in &t.deps {
+                        println!(
+                            "  {} {}{}",
+                            kind_name(d.kind),
+                            if d.negated { "!" } else { "" },
+                            d.unit
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "pulls" => {
+            let Some(n) = args.get(1) else { return usage() };
+            match resolve_pulls(n) {
+                Ok(v) => {
+                    for u in v {
+                        println!("{u}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "deps" => {
+            let Some(n) = args.get(1) else { return usage() };
+            match load_target(n) {
+                Ok(t) => {
+                    for d in &t.deps {
+                        println!(
+                            "{}\t{}{}",
+                            kind_name(d.kind),
+                            if d.negated { "!" } else { "" },
+                            d.unit
+                        );
+                    }
+                    for (u, k) in symlink_deps(n) {
+                        println!("{}\tsymlink:{}", kind_name(k), u);
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "isolate" => {
+            let Some(n) = args.get(1) else { return usage() };
+            match load_target(n) {
+                Ok(t) => {
+                    println!("{}", t.isolatable());
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
+        }
+        "parse" => {
+            let Some(f) = args.get(1) else { return usage() };
+            match std::fs::read_to_string(f) {
+                Ok(text) => {
+                    let name = std::path::Path::new(f)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("target");
+                    let t = parse_target_unit(name, &text);
+                    println!(
+                        "{} pulls={} isolate={}",
+                        t.name,
+                        t.pulls_in().len(),
+                        t.isolatable()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(e) => fail(e),
+            }
         }
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }
