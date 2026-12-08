@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-systemd-targets — target unit CLI.
 //!
 //! Commands:
