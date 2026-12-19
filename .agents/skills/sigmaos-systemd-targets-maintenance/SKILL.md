@@ -1,6 +1,6 @@
 ---
 name: sigmaos-systemd-targets-maintenance
-description: Maintain SigmaOS-systemd-targets (system): systemd targets
+description: "Maintain SigmaOS-systemd-targets (system): systemd targets"
 ---
 
 # SigmaOS-systemd-targets Maintenance & Parity Skill
