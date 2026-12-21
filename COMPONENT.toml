@@ -7,7 +7,7 @@ description = "systemd targets"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-systemd-targets"]
 depends_on = []
 
 [maturity]
