@@ -4,7 +4,7 @@ systemd targets
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-systemd-targets`
 - **Maturity:** Implemented
 - **Language:** rust
 
