@@ -1,6 +1,7 @@
 ## SigmaOS-systemd-targets
 
 - [Home](Home.md)
+- [Development-Plan](Development-Plan.md) — SigmaOS-systemd-targets — Development Plan
 - [Regression-matrix](Regression-matrix.md) — SigmaOS-SigmaOS-systemd-targets — Regression Matrix
 - [SIGMAOS-SYSTEMD-TARGETS_Wiki](SIGMAOS-SYSTEMD-TARGETS_Wiki.md) — SigmaOS-SigmaOS-systemd-targets Component Wiki
 - [systemd-targets_Wiki](systemd-targets_Wiki.md) — SigmaOS-systemd-targets Component Wiki
